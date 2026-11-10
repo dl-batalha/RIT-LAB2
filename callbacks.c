@@ -318,6 +318,7 @@ void handle_Hit(char *buf, int buflen, struct in6_addr *ip, u_short port,
 		Log("Received invalid Hit packet\n");
 		return;
 	}
+
 	// String with the IP address of the server fileexchange
 	char ipstr[40];	// Maximum size for an IPv6 address is "abcd:" x 8 = 40
 	sprintf(ipstr, "%s", is_ipv6 ? addr_ipv6(&srvIP6) : addr_ipv4(&srvIP4));
@@ -339,7 +340,7 @@ void handle_Hit(char *buf, int buflen, struct in6_addr *ip, u_short port,
 	sprintf(tmp_buf, "%s-%hu", addr_ipv6(ip), sTCP_port);
 	GUI_add_hit_to_Query(fname, seq, !is_ipv6, tmp_buf);
 
-	if (TRUE/* HIT comes from IPv4 fileexchange == QUERY came from IPv6 */) {
+	if (!is_ipv6/* HIT comes from IPv4 fileexchange == QUERY came from IPv6 */) {
 		/***********************************************/
 		/**** HIT received from an IPv4 fileexchange ***/
 		/***********************************************/
@@ -353,9 +354,9 @@ void handle_Hit(char *buf, int buflen, struct in6_addr *ip, u_short port,
 		//	   str_ip has the IP address and port has the port number of the client.
 
 		// HIT was received from IPv4 - convert the serverIP to the IPV6 dual stack equivalent
-		struct in6_addr srvIP6_converted
+		struct in6_addr srvIP6_converted;
 
-		if(! translate_ipv4_to_ipv6(srvIP4, srvIP6_converted)){ //se a conversão do endereço IPv4 para IPv6 der erro, termina a função
+		if(!translate_ipv4_to_ipv6(addr_ipv4(&srvIP4), &srvIP6_converted)){ //se a conversão do endereço IPv4 para IPv6 der erro, termina a função
 			Log("Error converting IPv4 address to IPv6\n");
 			return;
 		}
@@ -363,7 +364,7 @@ void handle_Hit(char *buf, int buflen, struct in6_addr *ip, u_short port,
 		// Write the HIT packet contents to a buffer
 		// Use the function write_hit_message(hbuf, &hlen, seq, fname, fhash, flen, sTCP_port, ...) to prepare the Hit message
 		//     in buffer hbuf, where the missing parameter contains the fileexchange's IP addresses is a string with the server's IPv6 address converted from IPv4
-	    if(!write_hit_message(hbuf, &hlen, seq, fname, fhash, flen, sTCP_port, TRUE, srvIP6_converted, NULL)){
+	    if(!write_hit_message(hbuf, &hlen, seq, fname, flen, fhash, sTCP_port, TRUE, &srvIP6_converted, NULL)){
 	    	Log("Error creating hit message\n");
 	    	return;
 	    }
