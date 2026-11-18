@@ -49,6 +49,9 @@ int main (int argc, char *argv[]) {
 	// Make the process ignore SIGPIPE signal to have read and write return -1 on errors
 	signal(SIGPIPE, SIG_IGN);
 
+	// Initialize random number generator
+    srandom(time(NULL) ^ getpid());
+
 	/* get GTK thread lock */
     gdk_threads_enter ();
     // Start infinite loop thread handled by GTK+3.0

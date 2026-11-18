@@ -81,8 +81,9 @@ gboolean write_query_message(char *buf, int *len, uint32_t seq, const char* file
 	WRITE_BUF(pt, &cod, sizeof(unsigned char));
 
 	// write the sequence number
-	uint16_t seq16 = (uint16_t)seq;
-	WRITE_BUF(pt, &seq16, sizeof(uint16_t));
+	//uint16_t seq16 = (uint16_t)seq;
+	//WRITE_BUF(pt, &seq16, sizeof(uint16_t));
+	WRITE_BUF(pt, &seq, sizeof(uint32_t));
 
 	// write the filename length
 	WRITE_BUF(pt, &fnlen, sizeof(short int));
@@ -91,7 +92,9 @@ gboolean write_query_message(char *buf, int *len, uint32_t seq, const char* file
 	WRITE_BUF(pt, filename, fnlen);
 
 	// calculate total length
-	*len = sizeof(unsigned char) + sizeof(uint16_t)
+	//*len = sizeof(unsigned char) + sizeof(uint16_t)
+	//       + sizeof(short int) + fnlen;
+	*len = sizeof(unsigned char) + sizeof(uint32_t)
 	       + sizeof(short int) + fnlen;
 
 	return TRUE;

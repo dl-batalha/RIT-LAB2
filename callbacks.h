@@ -43,6 +43,11 @@ struct Query;
 // ** TASK 2.1 **
 // typedef enum { ... list of states ... } QueryState;
 // XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+typedef enum {
+	WAIT_FOR_HIT,				// Just sent query, waitting for HIT
+	RECEIVED_HIT,				// Have received the HIT
+	WAIT_FOR_TRANSMISSION		// Special case (2 gateways or not, waitting for timeout to transmit)
+} QueryState;
 
 // Query information
 typedef struct Query {
@@ -63,6 +68,7 @@ typedef struct Query {
   // State information
     // ** TASK 2.1 **
     // QueryState 		state;		// Query state
+    QueryState state;
     thread_state   *thread;
 
     // Add any additional field you want!

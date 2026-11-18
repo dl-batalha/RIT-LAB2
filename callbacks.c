@@ -137,6 +137,7 @@ void free_query_in_Querylist(Query *q, gboolean called_from_GUI) {
     // ** TASK 2.2 **
 	// Stop timer if it is active
 	// ...
+	stop_query_timer(q);
 
 	q->self_ = NULL;	// It is being freed
 
@@ -216,6 +217,45 @@ gboolean callback_query_timeout(gpointer data) {
 	// ** TASK 2.2 ** // ** TASK 2.3 ** // ** TASK 3.2 **
 	// Put here what you should do when the timer ends!
 
+	if(q->state == WAIT_FOR_HIT){
+		q->timer_id = 0;
+
+		Log("Query timeout: no HIT received after 10 seconds\n");
+
+		free_query_in_Querylist(q, FALSE);
+
+		return FALSE;
+	}else if(q->state == RECEIVED_HIT){
+		q->timer_id = 0;
+		GUI_del_Query(q->name, q->seq, q->is_ipv6, TRUE);
+
+		Log("HIT removed from GUI after 10 seconds\n");
+
+		return FALSE;
+	}else if(q-> state == WAIT_FOR_TRANSMISSION){
+		//Recriar o pacote buffer e write query
+		q->timer_id = 0;
+
+		char buf[MSG_BUFFER_SIZE];
+		int len;
+
+		if (write_query_message(buf, &len, q->seq, q->name)) {
+			if (!send_multicast(buf, len, !q->is_ipv6)) {
+			    Log("Error forwarding Query to the other network\n");
+			    free_query_in_Querylist(q, FALSE);
+			} else {
+			    Log("Query successfully forwarded to the other network\n");
+				q->state = WAIT_FOR_HIT;
+				start_query_timer(q, QUERY_TIMEOUT);
+			}
+		}else {
+		    Log("Error creating Query message\n");
+		    free_query_in_Querylist(q, FALSE);
+		}
+
+		return FALSE;
+	}
+
 	// It should depend on the query state
 
 	// If you are running a jitter timer before transmitting the Query, you should send the Query
@@ -229,8 +269,6 @@ gboolean callback_query_timeout(gpointer data) {
 	// Otherwise, it is a mistake
 
 	q->timer_id= 0;
-	return FALSE;  // stop timer
-
 	return FALSE;  // stop timer
 }
 
@@ -269,15 +307,24 @@ void handle_Query(char *buf, int buflen, gboolean is_ipv6,
 	// ** TASK 1.2 ** - initial partial implementation for QUERY from IPv6
 	// ** TASK 2.2 + 2.4 ** - updated version with timer support
 
-	// Check if it is a new query (equal name+seq+is_ipv6) searching the Query list - ignore the query if it is an old one
-	// ... Use the Querylist
-	if(locate_qid_in_Querylist_by_IPv(fname, seq, is_ipv6) != NULL){
+	Query *same = locate_qid_in_Querylist_by_IPv(fname, seq, is_ipv6);
+	Query *opposite = locate_qid_in_Querylist_by_IPv(fname, seq, !is_ipv6);
+
+	if (same != NULL) {
+	    printf("[DUPLICATE] Query already exists in same domain\n");
 	    return;
 	}
 
-	// Check if the query has appeared in the !is_ipv6 domain - if it has, ignore it because someone else send it before.
-	// ... use the Querylist
-	if(locate_qid_in_Querylist_by_IPv(fname, seq, !is_ipv6) != NULL){
+	if (opposite != NULL) {
+	    printf("[DUPLICATE] Query already exists in opposite domain\n");
+
+	    if (opposite->state == WAIT_FOR_TRANSMISSION) {
+	        stop_query_timer(opposite);
+	        free_query_in_Querylist(opposite, FALSE);
+
+	        printf("[DUPLICATE] Pending Query cancelled\n");
+	    }
+
 	    return;
 	}
 
@@ -291,11 +338,21 @@ void handle_Query(char *buf, int buflen, gboolean is_ipv6,
 	GUI_add_Query(fname, seq, is_ipv6, strdup(tmp_ip), port);
 
 	// (TASK x) Start by forwarding the Query message to the other domain (i.e. !is_ipv6) using:
-	send_multicast(buf, buflen, !is_ipv6);
+	//send_multicast(buf, buflen, !is_ipv6);
 	//
 	// At TASK x, if you have time, replace with starting a jitter timer, which will send the Query later!
 	//	This helps when there are more than one gateway is connecting two multicast groups!
 	// ... start_query_timer(pt, jitter_time);
+
+	long int jitter_time = (long) floor(1.0 * random() / RAND_MAX * QUERY_JITTER);
+
+	pt->state = WAIT_FOR_TRANSMISSION;
+
+	//DEBUG
+	printf("[JITTER] PID=%d | Query=%s | Jitter=%ld ms\n",
+	       getpid(), fname, jitter_time);
+
+	start_query_timer(pt, jitter_time);
 }
 
 // Handle the reception of an Hit packet
@@ -336,9 +393,15 @@ void handle_Hit(char *buf, int buflen, struct in6_addr *ip, u_short port,
 	    return; 	
 	}
 
+	stop_query_timer(q);
+	q->state = RECEIVED_HIT;
+
 	// Add HIT to GUI list
 	sprintf(tmp_buf, "%s-%hu", addr_ipv6(ip), sTCP_port);
 	GUI_add_hit_to_Query(fname, seq, !is_ipv6, tmp_buf);
+	start_query_timer(q, QUERY_TIMEOUT);
+
+
 
 	if (!is_ipv6/* HIT comes from IPv4 fileexchange == QUERY came from IPv6 */) {
 		/***********************************************/
