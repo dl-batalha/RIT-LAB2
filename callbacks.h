@@ -46,7 +46,8 @@ struct Query;
 typedef enum {
 	WAIT_FOR_HIT,				// Just sent query, waitting for HIT
 	RECEIVED_HIT,				// Have received the HIT
-	WAIT_FOR_TRANSMISSION		// Special case (2 gateways or not, waitting for timeout to transmit)
+	WAIT_FOR_TRANSMISSION,		// Special case (2 gateways or not, waitting for timeout to transmit)
+	WAIT_FOR_CONNECTION			// envia proxy hit para o ipv4 e espera pela conexao do tcp
 } QueryState;
 
 // Query information
@@ -73,6 +74,10 @@ typedef struct Query {
 
     // Add any additional field you want!
     // modify the constructor function (new_Query)!
+
+    // TASK 3.1
+    unsigned long long flen;
+    uint32_t fhash;
 
     struct Query   *self_;
 } Query;

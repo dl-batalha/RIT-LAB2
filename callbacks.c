@@ -83,6 +83,9 @@ Query *new_Query(const char *filename, uint32_t seq, gboolean is_ipv6, struct in
 	pthread_mutex_lock(&mutex4);
 	qlist = g_list_append(qlist, pt);
 	pthread_mutex_unlock(&mutex4);
+
+	pt->flen = 0;
+	pt->fhash = 0;
 	return pt;
 }
 
@@ -90,7 +93,8 @@ Query *new_Query(const char *filename, uint32_t seq, gboolean is_ipv6, struct in
 void update_HIT_info(Query *q, unsigned long long flen, u_int fhash) {
 	assert(q != NULL);
 	// Update them only if you added these values to the structure
-	// ...
+	q->flen = flen;
+	q->fhash = fhash;
 }
 
 // Search for Query descriptor in qlist
@@ -149,7 +153,9 @@ void free_query_in_Querylist(Query *q, gboolean called_from_GUI) {
 	pthread_mutex_unlock(&mutex4);
 
 	// Stop thread if it is active
-	// ...
+	if (q->thread != NULL) {
+		stop_thread_by_id(q->thread);
+	}
 
 	free(q);
 }
@@ -225,13 +231,26 @@ gboolean callback_query_timeout(gpointer data) {
 		free_query_in_Querylist(q, FALSE);
 
 		return FALSE;
+
 	}else if(q->state == RECEIVED_HIT){
 		q->timer_id = 0;
-		GUI_del_Query(q->name, q->seq, q->is_ipv6, TRUE);
+		//GUI_del_Query(q->name, q->seq, q->is_ipv6, TRUE);
 
 		Log("HIT removed from GUI after 10 seconds\n");
 
+		free_query_in_Querylist(q, FALSE);
+
 		return FALSE;
+
+	}else if(q->state == WAIT_FOR_CONNECTION){
+		q->timer_id = 0;
+
+		Log("Connection timeout: IPv4 client did not connect after 10s\n");
+
+		GUI_del_Proxy(q->name, q->seq, -1, FALSE);
+		free_query_in_Querylist(q, FALSE);
+		return FALSE;
+
 	}else if(q-> state == WAIT_FOR_TRANSMISSION){
 		//Recriar o pacote buffer e write query
 		q->timer_id = 0;
@@ -393,13 +412,13 @@ void handle_Hit(char *buf, int buflen, struct in6_addr *ip, u_short port,
 	    return; 	
 	}
 
-	stop_query_timer(q);
-	q->state = RECEIVED_HIT;
+	//stop_query_timer(q);
+	//q->state = RECEIVED_HIT;
 
 	// Add HIT to GUI list
 	sprintf(tmp_buf, "%s-%hu", addr_ipv6(ip), sTCP_port);
 	GUI_add_hit_to_Query(fname, seq, !is_ipv6, tmp_buf);
-	start_query_timer(q, QUERY_TIMEOUT);
+	//start_query_timer(q, QUERY_TIMEOUT);
 
 
 
@@ -442,7 +461,12 @@ void handle_Hit(char *buf, int buflen, struct in6_addr *ip, u_short port,
 		//		GUI_del_Query(fname, seq, !is_ipv6, FALSE);
 		//
 		// Start the timer and wait for timeout to clear the GUI entry
-		// ...
+		if(q->state == WAIT_FOR_HIT || q->state == WAIT_FOR_TRANSMISSION) {
+			stop_query_timer(q);
+			q->state = RECEIVED_HIT;
+			start_query_timer(q, QUERY_TIMEOUT);
+		}
+		return;
 
 #ifdef DEBUG
 //		sprintf(tmp_buf,
@@ -460,15 +484,51 @@ void handle_Hit(char *buf, int buflen, struct in6_addr *ip, u_short port,
 	// ** PHASE 3 - TASK 3.1 + 3.2 ** - updated version with timer support
 
 	// Test if an HIT was previously received and a thread is already active
-	// ...
+	// se ja recebemos o hit e estamos a espera da ligaçao
+	//o novo servidor foi guardado na gui
+	if(q->state == WAIT_FOR_CONNECTION || q->thread != NULL){
+		Log("Additional IPv6 Hit stored as backup server\n");
+		return;
+	}
 
+	if (!valid_local_ipv4 || portTCP == 0) {
+		Log("Error: local IPv4 or TCP proxy port not configured\n");
+		return;
+	}
+
+	stop_query_timer(q);
+	update_HIT_info(q, flen,fhash);
 	// ... update_HIT_info(q, fhash, flen);	// Update Query/Hit table in the GUI
 
 	// Add the proxy information to the GUI, just to inform that you are expecting a connection using
 	// ... GUI_add_Proxy(filename, seq);
+	GUI_add_Proxy(fname, seq);
 	// where filename and seq are stored in the Query structure
 	// The proxy thread will only be created when a new TCP connection is received
 
+	// Prepara o HIT com o IPv4 local e o porto TCP do gateway
+	if (!write_hit_message(hbuf, &hlen, seq, fname, flen, fhash, portTCP, FALSE, NULL, &local_ipv4)) {
+		Log("Error creating IPv4 proxy Hit message\n");
+		GUI_del_Proxy(fname, seq, -1, FALSE);
+		free_query_in_Querylist(q, FALSE);
+		return;
+	}
+
+	// Envia o HIT ao cliente IPv4 que originou a Query
+	if (!send_message4(&q->ipv4, q->port, hbuf, hlen)) {
+		Log("Error sending Hit to IPv4 client\n");
+		GUI_del_Proxy(fname, seq, -1, FALSE);
+		free_query_in_Querylist(q, FALSE);
+		return;
+	}
+
+	sprintf(tmp_buf, "Sent Proxy Hit '%s' (IP= %s, port= %hu) to %s:%hu\n", fname, addr_ipv4(&local_ipv4), portTCP, addr_ipv4(&q->ipv4), q->port);
+
+	Log(tmp_buf);
+
+	// Aguarda ate 10 segundos que o cliente IPv4 abra ligacao TCP ao gateway
+	q->state = WAIT_FOR_CONNECTION;
+	start_query_timer(q, HIT_CONNECTION_TIMEOUT);
 
 	// Update the additional fields added to the Query state struct and update the timer
 	// ...
