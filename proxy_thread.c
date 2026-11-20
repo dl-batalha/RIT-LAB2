@@ -22,11 +22,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <unistd.h>
+#include <sys/socket.h>
 #include "sock.h"
 #include "gui.h"
 #include "callbacks.h"
 #include "callbacks_socket.h"
 #include "proxy_thread.h"
+
 
 
 GList *plist= NULL;			// List of active proxy threads
@@ -279,6 +282,20 @@ gboolean update_transf(thread_state *pt, int transf) {
 // Function that implements the thread function:
 //		it implements all communications between client IPv4 and server IPv6
 //		ptr - pointer to the thread state object
+//funçao auxiliar para garantir a leitura exata de 'len' bytes num socket TCP
+static ssize_t read_all(int sock, void *buf, size_t len) {
+	size_t total = 0;
+	char *p = (char *) buf;
+	while(total < len){
+		ssize_t n = read(sock, p + total, len - total);
+		if (n <= 0){
+			return n;
+		}
+		total = total + n;
+	}
+	return (ssize_t) total;
+}
+
 void *proxy_function(void *ptr) {
 	assert(ptr != NULL);
 	thread_state *pt= (thread_state *)ptr;
@@ -286,6 +303,7 @@ void *proxy_function(void *ptr) {
 
 	char conn_str[20];		// Temporary buffer with the thread name
 	char write_buf[256];	// Write temporary buffer for logging
+	char filename[257];		//buffer para receber o filename
 
 	struct timeval 	tv1, tv2; // To measure file transfer delay
 	struct timezone tz;		  // Auxiliary variable
@@ -295,6 +313,8 @@ void *proxy_function(void *ptr) {
 	long diff= 0;	// % of bytes received, and the previous one
 	Query *q= NULL;
 
+	sprintf(conn_str, "th(%d): ", pt->sock4);
+
 	if (!active || (pt->self != pt)) {
 		sprintf(write_buf, "%sInvalid state pointer\n", conn_str);
 		Log(write_buf);
@@ -302,10 +322,14 @@ void *proxy_function(void *ptr) {
 	}
 
 	// Set the string with the connection name
-	sprintf(conn_str, "th(%d): ", pt->sock4);
+	//sprintf(conn_str, "th(%d): ", pt->sock4);
 
 	// Set timeout for reading from socket IPv4
-	//  ...
+	struct timeval rcv_timeout;
+	rcv_timeout.tv_sec = 10;
+	rcv_timeout.tv_usec = 0;
+	setsockopt(pt->sock4, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout));
+
 
 	//////// Read the request from the filexchange on IPv4 ///////
 	// Read seq
@@ -333,10 +357,139 @@ void *proxy_function(void *ptr) {
 		pthread_exit(NULL);
 	}
 
-	Log("proxy_function not implemented yet\n");
+	//Log("proxy_function not implemented yet\n");
 
 	// ** TASK 3.3 **
+	//le o filename
+	if(!active || (read_all(pt->sock4, filename, namelen) != namelen)){
+		sprintf(write_buf, "%sDid not receive the filename\n", conn_str);
+		Log(write_buf);
+		free_thread_state(pt, FALSE);
+		pthread_exit(NULL);
+	}
+	filename[namelen] = '\0';
 
+	//atualiza informacao do proxy client na GUI
+	GUI_update_cli_details_Proxy(filename, seq, pt->sock4, addr_ipv6(&pt->cli_ip), pt->cli_port);
+
+	q = locate_qid_in_Querylist_by_IPv(filename, seq, FALSE);
+	if (q == NULL) {
+		sprintf(write_buf, "%sNo pending IPv4 Query found for '%s'(%u)\n", conn_str, filename, seq);
+		Log(write_buf);
+		close_sock4(pt, TRUE);
+		free_thread_state(pt, FALSE);
+		pthread_exit(NULL);
+	}
+
+	stop_query_timer(q);
+	q->thread = pt;
+	pt->q = q;
+
+	//connecta o fileexchange no IPv6 e cria socket pt->sock6
+	pt->sock6 = connect_to_file_server(pt, filename, seq);
+	if(pt->sock6 < 0) {
+		sprintf(write_buf, "%sFalha ao conectar o IPv6 file server para '%s'(%u)\n", conn_str, filename, seq);
+		Log(write_buf);
+		close_sock4(pt, TRUE);
+		free_thread_state(pt, FALSE);
+		pthread_exit(NULL);
+
+	}
+
+	setsockopt(pt->sock6, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout));
+
+	update_thread_state(pt, pt->sock6, filename, seq);
+
+	if ((write(pt->sock6, &seq, sizeof(seq)) != sizeof(seq)) ||
+		(write(pt->sock6, &namelen, sizeof(namelen)) != sizeof(namelen)) ||
+		(write(pt->sock6, filename, namelen) != namelen)) {
+			sprintf(write_buf, "%sFailed to send request to IPv6 server\n", conn_str);
+			Log(write_buf);
+			close_sock4(pt, TRUE);
+			free_thread_state(pt, FALSE);
+			pthread_exit(NULL);
+	}
+
+	// Receive the file length from the IPv6 server
+		unsigned long long flen = 0;
+		if (!active || (read_all(pt->sock6, &flen, sizeof(flen)) != sizeof(flen))) {
+			sprintf(write_buf, "%sFailed to receive file length from IPv6 server\n", conn_str);
+			Log(write_buf);
+			close_sock4(pt, TRUE);
+			free_thread_state(pt, FALSE);
+			pthread_exit(NULL);
+		}
+
+		// Send the length to the IPv4 filexchange
+		if (write(pt->sock4, &flen, sizeof(flen)) != sizeof(flen)) {
+			sprintf(write_buf, "%sFailed to send file length to IPv4 client\n", conn_str);
+			Log(write_buf);
+			free_thread_state(pt, FALSE);
+			pthread_exit(NULL);
+		}
+
+		// Test if the file is empty
+		if (flen == 0) {
+			sprintf(write_buf, "%sFile '%s' is empty (len=0)\n", conn_str, filename);
+			Log(write_buf);
+			free_thread_state(pt, FALSE);
+			pthread_exit(NULL);
+		}
+
+		// Get the starting time
+		if (gettimeofday(&tv1, &tz))
+			Log("Error getting time\n");
+
+		// Receive the file from the server and forward it to the client
+		char fbuf[FILE_BUFLEN];
+		unsigned long long total_read = 0;
+		ssize_t n, m;
+		long last_perc = -1;
+
+		do {
+			n = read(pt->sock6, fbuf, FILE_BUFLEN);
+			if (n > 0) {
+				ssize_t written = 0;
+				while (written < n) {
+					m = write(pt->sock4, fbuf + written, n - written);
+					if (m <= 0)
+						break;
+					written += m;
+				}
+				if (written != n) {
+					sprintf(write_buf, "%sError writing file data to IPv4 client\n", conn_str);
+					Log(write_buf);
+					break;
+				}
+
+				total_read += n;
+				diff = (long) ((total_read * 100) / flen);
+				if (diff != last_perc) {
+					update_transf(pt, (int) diff);
+					last_perc = diff;
+				}
+			}
+
+			if (slow && (n > 0) && (total_read < flen))
+				usleep(SLOW_SLEEPTIME);
+
+		} while (active && (n > 0) && (total_read < flen));
+
+		// Get the ending time
+		if (gettimeofday(&tv2, &tz)) {
+			g_print("%sError getting time\n", conn_str);
+			diff = 0;
+		} else
+			diff = (tv2.tv_sec - tv1.tv_sec) * 1000000 + (tv2.tv_usec - tv1.tv_usec);
+		g_print("%sproxy ended - lasted %ld usec (%llu/%llu bytes)\n", conn_str, diff, total_read, flen);
+
+		if (pt == pt->self) {
+			// Wrap up
+			free_thread_state(pt, FALSE);
+		}
+
+		return NULL;
+	}
 	// Read the filename
 	// ...
 	// (do not forget to use a buffer to receive the filename)
@@ -378,8 +531,8 @@ void *proxy_function(void *ptr) {
 
 
  	// get the starting time
-	if (gettimeofday(&tv1, &tz))
-		Log("Error getting time\n");
+//	if (gettimeofday(&tv1, &tz))
+//		Log("Error getting time\n");
 
 
 	// Receive the file from the server and forward it to the client
@@ -406,7 +559,7 @@ void *proxy_function(void *ptr) {
 	} while (active && ...);
 */
 	// Get the ending time
-	if (gettimeofday(&tv2, &tz)) {
+	/*if (gettimeofday(&tv2, &tz)) {
 		g_print("%sError getting time\n", conn_str);
 		diff= 0;
 	} else
@@ -419,4 +572,4 @@ void *proxy_function(void *ptr) {
 	}
 
 	return NULL;
-}
+}*/
